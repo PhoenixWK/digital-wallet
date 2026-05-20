@@ -1,0 +1,148 @@
+package com.fintech.digital_wallet.service.impl;
+
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+
+import com.fintech.digital_wallet.domain.entity.account.Account;
+import com.fintech.digital_wallet.domain.entity.transaction.Transaction;
+
+import com.fintech.digital_wallet.domain.enums.TransactionStatus;
+import com.fintech.digital_wallet.domain.enums.TransactionType;
+import com.fintech.digital_wallet.dto.TransactionDTO;
+import com.fintech.digital_wallet.dto.mapper.ObjectMapper;
+import com.fintech.digital_wallet.dto.request.CreateAccountRequest;
+import com.fintech.digital_wallet.dto.request.DepositRequest;
+import com.fintech.digital_wallet.dto.request.WithdrawRequest;
+import com.fintech.digital_wallet.dto.response.AccountResponse;
+import com.fintech.digital_wallet.dto.response.TransactionResponse;
+import com.fintech.digital_wallet.exception.AppException;
+import com.fintech.digital_wallet.repository.AccountRepository;
+import com.fintech.digital_wallet.repository.TransactionRepository;
+import com.fintech.digital_wallet.service.WalletService;
+
+import jakarta.transaction.Transactional;
+
+@Service
+public class WalletServiceImpl implements WalletService {
+    
+    private final AccountRepository accountRepository;
+
+    private final TransactionRepository transactionRepository;
+
+    public WalletServiceImpl(AccountRepository accountRepository, TransactionRepository transactionRepository) {
+        this.accountRepository = accountRepository;
+        this.transactionRepository = transactionRepository;
+    }
+
+    @Override
+    @Transactional
+    public AccountResponse createAccount(CreateAccountRequest request) {
+        Account account = Account.builder()
+            .ownerName(request.getOwnerName())
+            .build();
+
+        account = accountRepository.save(account);
+
+        return AccountResponse.builder()
+            .id(account.getId())
+            .accountNumber(account.getAccountNumber())
+            .ownerName(account.getOwnerName())
+            .balance(account.getBalance())
+            .createdAt(account.getCreatedAt())
+            .build();
+    }
+
+    @Override
+    public AccountResponse getAccountByAccountNumber(String accountNumber) {
+        Account account = accountRepository.findByAccountNumber(accountNumber)
+            .orElseThrow(() -> new AppException(String.format("Tai khoan %s khong ton tai", accountNumber), HttpStatus.NOT_FOUND));
+        return AccountResponse.builder()
+            .id(account.getId())
+            .accountNumber(account.getAccountNumber())
+            .ownerName(account.getOwnerName())
+            .balance(account.getBalance())
+            .createdAt(account.getCreatedAt())
+            .build();
+    }
+
+    @Override
+    @Transactional
+    public TransactionResponse<TransactionDTO> deposit(DepositRequest request, String accountNumber) {
+
+        // Validate the deposit amount
+        if(request.getAmount().compareTo(BigDecimal.valueOf(1000)) < 0) 
+            throw new AppException("So tien toi thieu la 1,000d", HttpStatus.BAD_REQUEST);
+        
+
+        //Check if the account exists
+        Account account = accountRepository.findByAccountNumber(accountNumber)
+            .orElseThrow(() -> new AppException("Cannot find the account", HttpStatus.NOT_FOUND));
+
+        // B3: Update balance, B4: Save account
+        account.setBalance(account.getBalance().add(request.getAmount()));
+        account = accountRepository.save(account);
+
+        // B5: Save transaction AFTER account is updated (both are atomic under @Transactional)
+        Transaction newTransaction = Transaction.builder()
+            .sourceAccount(null)
+            .targetAccount(account)
+            .amount(request.getAmount())
+            .type(TransactionType.DEPOSIT)
+            .status(TransactionStatus.SUCCESS)
+            .description(request.getDescription())
+            .createdAt(LocalDateTime.now())
+            .build();
+
+        transactionRepository.save(newTransaction);
+
+        return TransactionResponse.<TransactionDTO>builder()
+            .status(HttpStatus.OK)
+            .message("Deposit successful")
+            .data(ObjectMapper.mapToTransactionDTO(newTransaction))
+            .build();
+            
+    }
+
+    @Override
+    @Transactional
+    public TransactionResponse<TransactionDTO> withdraw(WithdrawRequest request) {
+
+        if(request.getAmount().compareTo(BigDecimal.valueOf(1000)) < 0)
+            throw new AppException("So tien toi thieu la 1,000d", HttpStatus.BAD_REQUEST);
+
+        Account account = accountRepository.findByAccountNumberWithLock(request.getAccountNumber())
+            .orElseThrow(() -> new AppException("Cannot find the account", HttpStatus.NOT_FOUND));  
+
+        if(request.getAmount().compareTo(account.getBalance()) > 0)
+            throw new AppException("So tien khong du de rut", HttpStatus.BAD_REQUEST);
+
+        account.setBalance(account.getBalance().subtract(request.getAmount()));
+        account = accountRepository.save(account);
+
+        TransactionDTO newTransactionDTO = TransactionDTO.builder()
+            .sourceAccount(account)
+            .targetAccount(null)
+            .amount(request.getAmount())
+            .type(TransactionType.WITHDRAWAL)
+            .status(TransactionStatus.SUCCESS)
+            .description(null)
+            .createdAt(LocalDateTime.now())
+            .build();
+
+
+        Transaction newTransaction = ObjectMapper.mapToTransactionEntity(newTransactionDTO);
+        transactionRepository.save(newTransaction);
+
+        return TransactionResponse.<TransactionDTO>builder() 
+            .status(HttpStatus.OK)
+            .message("Withdraw successful")
+            .data(ObjectMapper.mapToTransactionDTO(newTransaction))
+            .build();
+    }
+
+    
+}
