@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.fintech.digital_wallet.dto.TransactionDTO;
 import com.fintech.digital_wallet.dto.request.CreateAccountRequest;
 import com.fintech.digital_wallet.dto.request.DepositRequest;
+import com.fintech.digital_wallet.dto.request.TransferRequest;
 import com.fintech.digital_wallet.dto.request.WithdrawRequest;
 import com.fintech.digital_wallet.dto.response.AccountResponse;
 import com.fintech.digital_wallet.dto.response.TransactionResponse;
@@ -51,5 +52,10 @@ public class WalletController {
     public ResponseEntity<TransactionResponse<TransactionDTO>> withdraw (@RequestBody WithdrawRequest request) {
         return ResponseEntity.ok(walletService.withdraw(request));
 
+    }
+
+    @PostMapping("/{accountNumber}/transfer")
+    public ResponseEntity<TransactionResponse<TransactionDTO>> transfer (@PathVariable String fromAccountNumber, @RequestBody TransferRequest request) {
+        return ResponseEntity.ok(walletService.transfer(fromAccountNumber, request));
     }
 }

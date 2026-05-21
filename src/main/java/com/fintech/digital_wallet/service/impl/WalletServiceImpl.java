@@ -16,6 +16,7 @@ import com.fintech.digital_wallet.dto.TransactionDTO;
 import com.fintech.digital_wallet.dto.mapper.ObjectMapper;
 import com.fintech.digital_wallet.dto.request.CreateAccountRequest;
 import com.fintech.digital_wallet.dto.request.DepositRequest;
+import com.fintech.digital_wallet.dto.request.TransferRequest;
 import com.fintech.digital_wallet.dto.request.WithdrawRequest;
 import com.fintech.digital_wallet.dto.response.AccountResponse;
 import com.fintech.digital_wallet.dto.response.TransactionResponse;
@@ -140,6 +141,58 @@ public class WalletServiceImpl implements WalletService {
         return TransactionResponse.<TransactionDTO>builder() 
             .status(HttpStatus.OK)
             .message("Withdraw successful")
+            .data(ObjectMapper.mapToTransactionDTO(newTransaction))
+            .build();
+    }
+
+    @Override
+    @Transactional
+    public TransactionResponse<TransactionDTO> transfer(String fromAccountNumber, TransferRequest request) {
+
+        if(request.getAmount().compareTo(BigDecimal.valueOf(1000)) < 0) 
+            throw new AppException("So tien toi thieu la 1,000d", HttpStatus.BAD_REQUEST);
+
+        if(fromAccountNumber.equals(request.getTargetAccountNumber()))
+            throw new AppException("Khong the chuyen tien cho chinh minh", HttpStatus.BAD_REQUEST);
+
+        Account sourceAccount = accountRepository.findByAccountNumber(fromAccountNumber)
+            .orElseThrow(() -> new AppException("tai khoan nguon khong ton tai", HttpStatus.NOT_FOUND));
+
+        Account targetAccount = accountRepository.findByAccountNumber(request.getTargetAccountNumber())
+            .orElseThrow(() -> new AppException("tai khoan dich khong ton tai", HttpStatus.NOT_FOUND));
+        
+        Account sourceAccountWithLock = accountRepository.findByIdWithLock(sourceAccount.getId())
+            .orElseThrow(() -> new AppException("tai khoan nguon khong ton tai", HttpStatus.NOT_FOUND));
+
+        Account targetAccountWithLock = accountRepository.findByIdWithLock(targetAccount.getId())
+            .orElseThrow(() -> new AppException("tai khoan dich khong ton tai", HttpStatus.NOT_FOUND));
+
+        if(sourceAccountWithLock.getBalance().compareTo(request.getAmount()) < 0)
+            throw new AppException("so du khong du de chuyen khoan", HttpStatus.BAD_REQUEST);
+
+        sourceAccountWithLock.setBalance(sourceAccountWithLock.getBalance().subtract(request.getAmount()));
+        targetAccountWithLock.setBalance(targetAccountWithLock.getBalance().add(request.getAmount()));
+        sourceAccountWithLock = accountRepository.save(sourceAccountWithLock);
+        targetAccountWithLock = accountRepository.save(targetAccountWithLock);
+
+        TransactionDTO newTransactionDTO = TransactionDTO.builder()
+            .sourceAccount(sourceAccountWithLock)
+            .targetAccount(targetAccountWithLock)
+            .amount(request.getAmount())
+            .type(TransactionType.TRANSFER)
+            .status(TransactionStatus.SUCCESS)
+            .description(request.getDescription())
+            .createdAt(LocalDateTime.now())
+            .build();
+        
+        Transaction newTransaction = ObjectMapper.mapToTransactionEntity(newTransactionDTO);
+
+        newTransaction = transactionRepository.save(newTransaction);
+
+
+       return TransactionResponse.<TransactionDTO>builder()
+            .status(HttpStatus.OK)
+            .message("Giao dich chuyen tien thanh cong")
             .data(ObjectMapper.mapToTransactionDTO(newTransaction))
             .build();
     }
