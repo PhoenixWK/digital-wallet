@@ -3,6 +3,7 @@ package com.fintech.digital_wallet.unit.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -29,6 +31,7 @@ import com.fintech.digital_wallet.domain.enums.TransactionStatus;
 import com.fintech.digital_wallet.domain.enums.TransactionType;
 import com.fintech.digital_wallet.dto.TransactionDTO;
 import com.fintech.digital_wallet.dto.request.CreateAccountRequest;
+import com.fintech.digital_wallet.dto.request.TransferRequest;
 import com.fintech.digital_wallet.dto.request.WithdrawRequest;
 import com.fintech.digital_wallet.dto.response.AccountResponse;
 import com.fintech.digital_wallet.dto.response.TransactionResponse;
@@ -647,6 +650,343 @@ public class WalletServiceImplTest {
             assertThat(saved.getAmount()).isEqualByComparingTo(amount);
             assertThat(saved.getTargetAccount()).isNull();
             assertThat(saved.getSourceAccount()).isNotNull();
+        }
+    }
+
+    @Nested
+    @DisplayName("Tests for transfer()")
+    class TransferTests {
+
+        private Account sourceAccount;
+        private Account targetAccount;
+
+        @BeforeEach
+        void setup() {
+            // "VW-000001" < "VW-000002" lexicographically → source is always locked first
+            sourceAccount = Account.builder()
+                .id(1L)
+                .ownerName("Alice")
+                .accountNumber("VW-000001")
+                .balance(new BigDecimal("500000"))
+                .createdAt(LocalDateTime.of(2026, 5, 10, 12, 0))
+                .build();
+
+            targetAccount = Account.builder()
+                .id(2L)
+                .ownerName("Bob")
+                .accountNumber("VW-000002")
+                .balance(BigDecimal.ZERO)
+                .createdAt(LocalDateTime.of(2026, 5, 10, 12, 0))
+                .build();
+        }
+
+        // -------------------------------------------------------------------------
+        // Validation fires before any DB call when amount is below the 1,000 minimum.
+        // Neither repository must be touched.
+        // -------------------------------------------------------------------------
+        @Test
+        @DisplayName("Should throw AppException 400 and skip all DB calls when amount is below minimum")
+        void transfer_amountBelowMinimum_shouldThrowBeforeAnyRepositoryCall() {
+            // Arrange
+            TransferRequest request = TransferRequest.builder()
+                .targetAccountNumber("VW-000002")
+                .amount(new BigDecimal("500"))
+                .build();
+
+            // Act & Assert
+            assertThatThrownBy(() -> walletService.transfer("VW-000001", request))
+                .isInstanceOf(AppException.class)
+                .extracting("httpStatus").isEqualTo(HttpStatus.BAD_REQUEST);
+
+            verify(accountRepository, never()).findByAccountNumberWithLock(any());
+            verify(transactionRepository, never()).save(any());
+        }
+
+        // -------------------------------------------------------------------------
+        // AC-05-03: Self-transfer must be rejected before any DB lookup.
+        // -------------------------------------------------------------------------
+        @Test
+        @DisplayName("AC-05-03: Should throw AppException 400 and skip all DB calls when source equals target")
+        void transfer_selfTransfer_shouldThrowBeforeAnyRepositoryCall() {
+            // Arrange
+            TransferRequest request = TransferRequest.builder()
+                .targetAccountNumber("VW-000001")
+                .amount(new BigDecimal("200000"))
+                .build();
+
+            // Act & Assert
+            assertThatThrownBy(() -> walletService.transfer("VW-000001", request))
+                .isInstanceOf(AppException.class)
+                .hasMessageContaining("Khong the chuyen tien cho chinh minh")
+                .extracting("httpStatus").isEqualTo(HttpStatus.BAD_REQUEST);
+
+            verify(accountRepository, never()).findByAccountNumberWithLock(any());
+            verify(transactionRepository, never()).save(any());
+        }
+
+        // -------------------------------------------------------------------------
+        // AC-05-04 (source side): "VW-000001" < "VW-000002", so source is locked
+        // first. When it returns empty the service throws 404 immediately.
+        // -------------------------------------------------------------------------
+        @Test
+        @DisplayName("AC-05-04: Should throw AppException 404 when source account does not exist")
+        void transfer_sourceNotFound_shouldThrowAppException404() {
+            // Arrange — source ("VW-000001") is locked first because it sorts lower
+            when(accountRepository.findByAccountNumberWithLock("VW-000001")).thenReturn(Optional.empty());
+
+            TransferRequest request = TransferRequest.builder()
+                .targetAccountNumber("VW-000002")
+                .amount(new BigDecimal("200000"))
+                .build();
+
+            // Act & Assert
+            assertThatThrownBy(() -> walletService.transfer("VW-000001", request))
+                .isInstanceOf(AppException.class)
+                .extracting("httpStatus").isEqualTo(HttpStatus.NOT_FOUND);
+
+            verify(accountRepository, never()).save(any());
+            verify(transactionRepository, never()).save(any());
+        }
+
+        // -------------------------------------------------------------------------
+        // AC-05-04: Target account does not exist → 404, source balance unchanged,
+        // no account or transaction saves must occur.
+        // -------------------------------------------------------------------------
+        @Test
+        @DisplayName("AC-05-04: Should throw AppException 404 when target account does not exist")
+        void transfer_targetNotFound_shouldThrowAppException404AndLeaveSourceUnchanged() {
+            // Arrange — "VW-000001" < "VW-999999", so source is locked first (succeeds),
+            // then target lock returns empty → 404
+            when(accountRepository.findByAccountNumberWithLock("VW-000001")).thenReturn(Optional.of(sourceAccount));
+            when(accountRepository.findByAccountNumberWithLock("VW-999999")).thenReturn(Optional.empty());
+
+            TransferRequest request = TransferRequest.builder()
+                .targetAccountNumber("VW-999999")
+                .amount(new BigDecimal("200000"))
+                .build();
+
+            // Act & Assert
+            assertThatThrownBy(() -> walletService.transfer("VW-000001", request))
+                .isInstanceOf(AppException.class)
+                .extracting("httpStatus").isEqualTo(HttpStatus.NOT_FOUND);
+
+            verify(accountRepository, never()).save(any());
+            verify(transactionRepository, never()).save(any());
+            assertThat(sourceAccount.getBalance()).isEqualByComparingTo(new BigDecimal("500000"));
+        }
+
+        // -------------------------------------------------------------------------
+        // AC-05-01: Valid transfer with sufficient balance.
+        // Source is debited, target is credited, one TRANSFER/SUCCESS transaction saved.
+        // -------------------------------------------------------------------------
+        @Test
+        @DisplayName("AC-05-01: Should debit source, credit target and return SUCCESS for valid transfer")
+        void transfer_sufficientBalance_shouldReturnSuccessAndUpdateBothBalances() {
+            // Arrange
+            BigDecimal transferAmount = new BigDecimal("200000");
+
+            when(accountRepository.findByAccountNumberWithLock("VW-000001")).thenReturn(Optional.of(sourceAccount));
+            when(accountRepository.findByAccountNumberWithLock("VW-000002")).thenReturn(Optional.of(targetAccount));
+            when(accountRepository.save(any(Account.class))).thenAnswer(inv -> inv.getArgument(0));
+            when(transactionRepository.save(any(Transaction.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            TransferRequest request = TransferRequest.builder()
+                .targetAccountNumber("VW-000002")
+                .amount(transferAmount)
+                .description("payment")
+                .build();
+
+            // Act
+            TransactionResponse<TransactionDTO> response = walletService.transfer("VW-000001", request);
+
+            // Assert response
+            assertThat(response).isNotNull();
+            assertThat(response.getStatus()).isEqualTo(HttpStatus.OK);
+            assertThat(response.getData()).isNotNull();
+            assertThat(response.getData().getType()).isEqualTo(TransactionType.TRANSFER);
+            assertThat(response.getData().getStatus()).isEqualTo(TransactionStatus.SUCCESS);
+            assertThat(response.getData().getAmount()).isEqualByComparingTo(transferAmount);
+
+            // Assert balances via ArgumentCaptor
+            ArgumentCaptor<Account> accountCaptor = ArgumentCaptor.forClass(Account.class);
+            verify(accountRepository, times(2)).save(accountCaptor.capture());
+            java.util.List<Account> saved = accountCaptor.getAllValues();
+            Account savedSource = saved.stream()
+                .filter(a -> a.getAccountNumber().equals("VW-000001")).findFirst().orElseThrow();
+            Account savedTarget = saved.stream()
+                .filter(a -> a.getAccountNumber().equals("VW-000002")).findFirst().orElseThrow();
+            assertThat(savedSource.getBalance()).isEqualByComparingTo(new BigDecimal("300000"));
+            assertThat(savedTarget.getBalance()).isEqualByComparingTo(new BigDecimal("200000"));
+
+            verify(transactionRepository, times(1)).save(any(Transaction.class));
+        }
+
+        // -------------------------------------------------------------------------
+        // AC-05-02: Transfer amount exceeds source balance.
+        // Neither account must be saved, no transaction must be recorded.
+        // -------------------------------------------------------------------------
+        @Test
+        @DisplayName("AC-05-02: Should throw AppException 400 and save nothing when balance is insufficient")
+        void transfer_insufficientBalance_shouldThrowAndPersistNothing() {
+            // Arrange
+            when(accountRepository.findByAccountNumberWithLock("VW-000001")).thenReturn(Optional.of(sourceAccount));
+            when(accountRepository.findByAccountNumberWithLock("VW-000002")).thenReturn(Optional.of(targetAccount));
+
+            TransferRequest request = TransferRequest.builder()
+                .targetAccountNumber("VW-000002")
+                .amount(new BigDecimal("600000"))
+                .build();
+
+            // Act & Assert
+            assertThatThrownBy(() -> walletService.transfer("VW-000001", request))
+                .isInstanceOf(AppException.class)
+                .hasMessageContaining("so du khong du de chuyen khoan")
+                .extracting("httpStatus").isEqualTo(HttpStatus.BAD_REQUEST);
+
+            verify(accountRepository, never()).save(any());
+            verify(transactionRepository, never()).save(any());
+        }
+
+        // -------------------------------------------------------------------------
+        // AC-05-05: Transfer the full balance — source must end at exactly 0,
+        // not negative.
+        // -------------------------------------------------------------------------
+        @Test
+        @DisplayName("AC-05-05: Should reduce source balance to zero when transferring exact full balance")
+        void transfer_exactFullBalance_shouldReduceSourceToZeroAndCreditTarget() {
+            // Arrange
+            BigDecimal fullBalance = new BigDecimal("500000");
+
+            when(accountRepository.findByAccountNumberWithLock("VW-000001")).thenReturn(Optional.of(sourceAccount));
+            when(accountRepository.findByAccountNumberWithLock("VW-000002")).thenReturn(Optional.of(targetAccount));
+            when(accountRepository.save(any(Account.class))).thenAnswer(inv -> inv.getArgument(0));
+            when(transactionRepository.save(any(Transaction.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            TransferRequest request = TransferRequest.builder()
+                .targetAccountNumber("VW-000002")
+                .amount(fullBalance)
+                .build();
+
+            // Act
+            TransactionResponse<TransactionDTO> response = walletService.transfer("VW-000001", request);
+
+            // Assert
+            assertThat(response.getStatus()).isEqualTo(HttpStatus.OK);
+
+            ArgumentCaptor<Account> accountCaptor = ArgumentCaptor.forClass(Account.class);
+            verify(accountRepository, times(2)).save(accountCaptor.capture());
+            java.util.List<Account> saved = accountCaptor.getAllValues();
+            Account savedSource = saved.stream()
+                .filter(a -> a.getAccountNumber().equals("VW-000001")).findFirst().orElseThrow();
+            Account savedTarget = saved.stream()
+                .filter(a -> a.getAccountNumber().equals("VW-000002")).findFirst().orElseThrow();
+            assertThat(savedSource.getBalance()).isEqualByComparingTo(BigDecimal.ZERO);
+            assertThat(savedTarget.getBalance()).isEqualByComparingTo(fullBalance);
+        }
+
+        // -------------------------------------------------------------------------
+        // AC-05-07: Null description is allowed — must pass through to the saved
+        // transaction unchanged, not replaced with an empty string or thrown.
+        // -------------------------------------------------------------------------
+        @Test
+        @DisplayName("AC-05-07: Should persist transaction with null description when description is omitted")
+        void transfer_nullDescription_shouldSaveTransactionWithNullDescription() {
+            // Arrange
+            when(accountRepository.findByAccountNumberWithLock("VW-000001")).thenReturn(Optional.of(sourceAccount));
+            when(accountRepository.findByAccountNumberWithLock("VW-000002")).thenReturn(Optional.of(targetAccount));
+            when(accountRepository.save(any(Account.class))).thenAnswer(inv -> inv.getArgument(0));
+            when(transactionRepository.save(any(Transaction.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            TransferRequest request = TransferRequest.builder()
+                .targetAccountNumber("VW-000002")
+                .amount(new BigDecimal("50000"))
+                .description(null)
+                .build();
+
+            // Act
+            TransactionResponse<TransactionDTO> response = walletService.transfer("VW-000001", request);
+
+            // Assert
+            assertThat(response.getStatus()).isEqualTo(HttpStatus.OK);
+            assertThat(response.getData().getDescription()).isNull();
+        }
+
+        // -------------------------------------------------------------------------
+        // Verify the Transaction entity sent to the repository carries the correct
+        // source account, target account, type, status, and amount.
+        // -------------------------------------------------------------------------
+        @Test
+        @DisplayName("Should save Transaction with correct source, target, type TRANSFER and status SUCCESS")
+        void transfer_shouldSaveTransactionWithCorrectFields() {
+            // Arrange
+            BigDecimal transferAmount = new BigDecimal("200000");
+
+            when(accountRepository.findByAccountNumberWithLock("VW-000001")).thenReturn(Optional.of(sourceAccount));
+            when(accountRepository.findByAccountNumberWithLock("VW-000002")).thenReturn(Optional.of(targetAccount));
+            when(accountRepository.save(any(Account.class))).thenAnswer(inv -> inv.getArgument(0));
+            when(transactionRepository.save(any(Transaction.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            TransferRequest request = TransferRequest.builder()
+                .targetAccountNumber("VW-000002")
+                .amount(transferAmount)
+                .description("rent")
+                .build();
+
+            // Act
+            walletService.transfer("VW-000001", request);
+
+            // Assert transaction entity fields
+            ArgumentCaptor<Transaction> txCaptor = ArgumentCaptor.forClass(Transaction.class);
+            verify(transactionRepository).save(txCaptor.capture());
+            Transaction saved = txCaptor.getValue();
+
+            assertThat(saved.getType()).isEqualTo(TransactionType.TRANSFER);
+            assertThat(saved.getStatus()).isEqualTo(TransactionStatus.SUCCESS);
+            assertThat(saved.getAmount()).isEqualByComparingTo(transferAmount);
+            assertThat(saved.getDescription()).isEqualTo("rent");
+            assertThat(saved.getSourceAccount().getAccountNumber()).isEqualTo("VW-000001");
+            assertThat(saved.getTargetAccount().getAccountNumber()).isEqualTo("VW-000002");
+        }
+
+        // -------------------------------------------------------------------------
+        // Deadlock-prevention contract: when source account number sorts HIGHER than
+        // target's, the target (lexicographically smaller) must be locked first.
+        // "VW-000002" < "VW-000005", so target is the first lock.
+        // -------------------------------------------------------------------------
+        @Test
+        @DisplayName("Should acquire pessimistic locks in ascending account-number order to prevent deadlock")
+        void transfer_whenSourceAccountNumberHigher_shouldLockLexicographicallyLowerFirst() {
+            // Arrange — fromAccount="VW-000005", target="VW-000002"
+            // "VW-000002" < "VW-000005" → target is locked first
+            Account highSource = Account.builder()
+                .id(5L).ownerName("Alice").accountNumber("VW-000005")
+                .balance(new BigDecimal("500000"))
+                .createdAt(LocalDateTime.of(2026, 5, 10, 12, 0))
+                .build();
+
+            Account lowTarget = Account.builder()
+                .id(2L).ownerName("Bob").accountNumber("VW-000002")
+                .balance(BigDecimal.ZERO)
+                .createdAt(LocalDateTime.of(2026, 5, 10, 12, 0))
+                .build();
+
+            when(accountRepository.findByAccountNumberWithLock("VW-000002")).thenReturn(Optional.of(lowTarget));
+            when(accountRepository.findByAccountNumberWithLock("VW-000005")).thenReturn(Optional.of(highSource));
+            when(accountRepository.save(any(Account.class))).thenAnswer(inv -> inv.getArgument(0));
+            when(transactionRepository.save(any(Transaction.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            TransferRequest request = TransferRequest.builder()
+                .targetAccountNumber("VW-000002")
+                .amount(new BigDecimal("200000"))
+                .build();
+
+            // Act
+            walletService.transfer("VW-000005", request);
+
+            // Assert lock order: "VW-000002" must be locked before "VW-000005"
+            InOrder lockOrder = inOrder(accountRepository);
+            lockOrder.verify(accountRepository).findByAccountNumberWithLock("VW-000002");
+            lockOrder.verify(accountRepository).findByAccountNumberWithLock("VW-000005");
         }
     }
 }

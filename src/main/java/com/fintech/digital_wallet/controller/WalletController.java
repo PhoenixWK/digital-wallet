@@ -55,7 +55,7 @@ public class WalletController {
     }
 
     @PostMapping("/{accountNumber}/transfer")
-    public ResponseEntity<TransactionResponse<TransactionDTO>> transfer (@PathVariable String fromAccountNumber, @RequestBody TransferRequest request) {
-        return ResponseEntity.ok(walletService.transfer(fromAccountNumber, request));
+    public ResponseEntity<TransactionResponse<TransactionDTO>> transfer (@PathVariable String accountNumber, @Valid @RequestBody TransferRequest request) {
+        return ResponseEntity.ok(walletService.transfer(accountNumber, request));
     }
 }

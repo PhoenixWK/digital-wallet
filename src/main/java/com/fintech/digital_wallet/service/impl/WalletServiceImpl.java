@@ -155,17 +155,20 @@ public class WalletServiceImpl implements WalletService {
         if(fromAccountNumber.equals(request.getTargetAccountNumber()))
             throw new AppException("Khong the chuyen tien cho chinh minh", HttpStatus.BAD_REQUEST);
 
-        Account sourceAccount = accountRepository.findByAccountNumber(fromAccountNumber)
-            .orElseThrow(() -> new AppException("tai khoan nguon khong ton tai", HttpStatus.NOT_FOUND));
+        String firstAccountNumberForLock = fromAccountNumber.compareTo(request.getTargetAccountNumber()) < 0 ?
+            fromAccountNumber : request.getTargetAccountNumber();
 
-        Account targetAccount = accountRepository.findByAccountNumber(request.getTargetAccountNumber())
-            .orElseThrow(() -> new AppException("tai khoan dich khong ton tai", HttpStatus.NOT_FOUND));
+        String secondAccountNumberForLock = fromAccountNumber.compareTo(request.getTargetAccountNumber()) < 0 ?
+            request.getTargetAccountNumber() : fromAccountNumber;
         
-        Account sourceAccountWithLock = accountRepository.findByIdWithLock(sourceAccount.getId())
+        Account firstAccountNumber = accountRepository.findByAccountNumberWithLock(firstAccountNumberForLock)
             .orElseThrow(() -> new AppException("tai khoan nguon khong ton tai", HttpStatus.NOT_FOUND));
 
-        Account targetAccountWithLock = accountRepository.findByIdWithLock(targetAccount.getId())
+        Account secondAccountNumber = accountRepository.findByAccountNumberWithLock(secondAccountNumberForLock)
             .orElseThrow(() -> new AppException("tai khoan dich khong ton tai", HttpStatus.NOT_FOUND));
+
+        Account sourceAccountWithLock = firstAccountNumber.getAccountNumber().equals(fromAccountNumber) ? firstAccountNumber : secondAccountNumber;
+        Account targetAccountWithLock = firstAccountNumber.getAccountNumber().equals(fromAccountNumber) ? secondAccountNumber : firstAccountNumber;
 
         if(sourceAccountWithLock.getBalance().compareTo(request.getAmount()) < 0)
             throw new AppException("so du khong du de chuyen khoan", HttpStatus.BAD_REQUEST);
