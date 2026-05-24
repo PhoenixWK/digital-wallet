@@ -3,7 +3,13 @@ package com.fintech.digital_wallet.service.impl;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.HashMap;
+import java.util.Map;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -167,20 +173,20 @@ public class WalletServiceImpl implements WalletService {
         Account secondAccountNumber = accountRepository.findByAccountNumberWithLock(secondAccountNumberForLock)
             .orElseThrow(() -> new AppException("tai khoan dich khong ton tai", HttpStatus.NOT_FOUND));
 
-        Account sourceAccountWithLock = firstAccountNumber.getAccountNumber().equals(fromAccountNumber) ? firstAccountNumber : secondAccountNumber;
-        Account targetAccountWithLock = firstAccountNumber.getAccountNumber().equals(fromAccountNumber) ? secondAccountNumber : firstAccountNumber;
+        Account firstAccountWithLock = firstAccountNumber.getAccountNumber().equals(fromAccountNumber) ? firstAccountNumber : secondAccountNumber;
+        Account secondAccountWithLock = firstAccountNumber.getAccountNumber().equals(fromAccountNumber) ? secondAccountNumber : firstAccountNumber;
 
-        if(sourceAccountWithLock.getBalance().compareTo(request.getAmount()) < 0)
+        if(firstAccountWithLock.getBalance().compareTo(request.getAmount()) < 0)
             throw new AppException("so du khong du de chuyen khoan", HttpStatus.BAD_REQUEST);
 
-        sourceAccountWithLock.setBalance(sourceAccountWithLock.getBalance().subtract(request.getAmount()));
-        targetAccountWithLock.setBalance(targetAccountWithLock.getBalance().add(request.getAmount()));
-        sourceAccountWithLock = accountRepository.save(sourceAccountWithLock);
-        targetAccountWithLock = accountRepository.save(targetAccountWithLock);
+        firstAccountWithLock.setBalance(firstAccountWithLock.getBalance().subtract(request.getAmount()));
+        secondAccountWithLock.setBalance(secondAccountWithLock.getBalance().add(request.getAmount()));
+        firstAccountWithLock = accountRepository.save(firstAccountWithLock);
+        secondAccountWithLock = accountRepository.save(secondAccountWithLock);
 
         TransactionDTO newTransactionDTO = TransactionDTO.builder()
-            .sourceAccount(sourceAccountWithLock)
-            .targetAccount(targetAccountWithLock)
+            .sourceAccount(firstAccountWithLock)
+            .targetAccount(secondAccountWithLock)
             .amount(request.getAmount())
             .type(TransactionType.TRANSFER)
             .status(TransactionStatus.SUCCESS)
@@ -200,5 +206,26 @@ public class WalletServiceImpl implements WalletService {
             .build();
     }
 
-    
+    @Override
+    public TransactionResponse<Map<String, Object>> getAllTransactionsByAccountNumber (String accountNumber, int page, int size) {
+
+        Account account = accountRepository.findByAccountNumber(accountNumber)
+            .orElseThrow(() -> new AppException("Cannot find the account", HttpStatus.NOT_FOUND));
+
+        Pageable pageable = PageRequest.of(page, size, Sort.by("createdAt").descending());
+
+        Page<Transaction> transactionsPage = transactionRepository.findByAccountNumber(account.getAccountNumber(), pageable);
+
+        HashMap<String, Object> response = new HashMap<>();
+        response.put("totalElements", transactionsPage.getTotalElements());
+        response.put("transactions", transactionsPage.getContent().stream().map(ObjectMapper::mapToTransactionDTO).toList());
+        response.put("totalPages", transactionsPage.getTotalPages());
+        response.put("currentPage", transactionsPage.getNumber());
+
+        return TransactionResponse.<Map<String, Object>>builder()
+            .status(HttpStatus.OK)
+            .message("Transactions retrieved successfully")
+            .data(response)
+            .build();
+    }
 }

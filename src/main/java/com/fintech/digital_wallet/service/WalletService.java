@@ -1,5 +1,7 @@
 package com.fintech.digital_wallet.service;
 
+import java.util.Map;
+
 import com.fintech.digital_wallet.dto.TransactionDTO;
 import com.fintech.digital_wallet.dto.request.CreateAccountRequest;
 import com.fintech.digital_wallet.dto.request.DepositRequest;
@@ -14,4 +16,5 @@ public interface WalletService {
     TransactionResponse<TransactionDTO> deposit (DepositRequest request, String accountNumber);
     TransactionResponse<TransactionDTO> withdraw (WithdrawRequest request);
     TransactionResponse<TransactionDTO> transfer (String fromAccountNumber, TransferRequest request);   
+    TransactionResponse<Map<String, Object>> getAllTransactionsByAccountNumber (String accountNumber, int page, int size);
 }
